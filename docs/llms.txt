@@ -22,7 +22,7 @@ Open a lease with a one-dollar cap and a thirty-minute expiry, run one job under
 - [awrise](https://aitherium.github.io/awrise/) — Wake an agent on a schedule, let it do one thing, and put it back to sleep.
 - [awwall](https://aitherium.github.io/awwall/) — Say what a workload may reach, and watch everything else fail closed.
 - [awtunnel](https://aitherium.github.io/awtunnel/) — Reach a service that has no public address.
-- [awnix](https://aitherium.github.io/awnix/) — A Linux you can hand to an agent — immutable base, capabilities included.
+- [awnix](https://aitherium.github.io/awnix/) — A Linux you can hand to an agent — immutable x86_64 & ARM64 (aarch64) base, capabilities included.
 - [awiam](https://aitherium.github.io/awiam/) — Who is this caller? A directory and session store that fails honestly.
 - [awbac](https://aitherium.github.io/awbac/) — Role-based access control that fails closed and explains itself.
 - [awdit](https://aitherium.github.io/awdit/) — An append-only audit trail whose gaps are DETECTABLE.
