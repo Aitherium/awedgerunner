@@ -9,7 +9,7 @@ description = "Run agent and CI work on edge runners nobody has to rack, under a
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{ name = "Aitherium", email = "eng@aitherium.com" }]
-license = "Apache-2.0"
+license = "LicenseRef-MITNC-1.0"
 license-files = ["LICENSE"]
 # No hard dependencies: awrun (queue, GPU door client) is a LAZY import, and an
 # absent awrun is reported by `awedgerunner targets`, never a silent feature-off.
