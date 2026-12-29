@@ -7,7 +7,7 @@ already runs that kind of work. Standard library only.
 """
 
 # Kept equal to pyproject's `version`.
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 from .lease import (
     BudgetExceeded,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any, List
 
 import pytest
@@ -167,6 +168,30 @@ def test_ci_spot_refuses_other_payer(store, tmp_path):
 
 def test_ci_spot_without_config_is_unavailable(store):
     ok, why = CiSpotTarget(config_path="/nonexistent.yaml").available()
+    assert not ok and "not found" in why
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Git Bash paths exist only on Windows")
+def test_ci_spot_reads_a_git_bash_style_config_path(tmp_path, monkeypatch):
+    cfg = tmp_path / "lane.yaml"
+    cfg.write_text("enabled: true\nlabel: aws\ntenant_id: owner-t\ndaily_cap_usd: 10\n",
+                   encoding="utf-8")
+    drive, rest = str(cfg).replace("\\", "/").split(":", 1)
+    monkeypatch.setenv("AWEDGERUNNER_CI_SPOT_CONFIG", f"/{drive.lower()}{rest}")
+    ok, why = CiSpotTarget().available()
+    assert ok and "label aws" in why
+
+
+def test_ci_spot_falls_back_to_the_checkout_lane_config(monkeypatch, tmp_path):
+    import awedgerunner.targets as targets_mod
+    cfg = tmp_path / "ci_spot_lane.yaml"
+    cfg.write_text("enabled: true\nlabel: aws\ntenant_id: owner-t\ndaily_cap_usd: 10\n",
+                   encoding="utf-8")
+    monkeypatch.delenv("AWEDGERUNNER_CI_SPOT_CONFIG", raising=False)
+    monkeypatch.setattr(targets_mod, "_bundled_lane_config", lambda: str(cfg))
+    assert CiSpotTarget().config_path == str(cfg)
+    monkeypatch.setattr(targets_mod, "_bundled_lane_config", lambda: "")
+    ok, why = CiSpotTarget().available()
     assert not ok and "not found" in why
 
 

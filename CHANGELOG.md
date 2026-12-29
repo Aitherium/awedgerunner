@@ -2,6 +2,11 @@
 
 All notable changes to `awedgerunner` are recorded here.
 
+## [0.1.1] - 2026-11-18
+
+### Fixed
+- Resolve `ci-spot` lane config without requiring a native `AitherOS` checkout path.
+
 ## [0.1.0] - 2026-11-15
 
 First public release, published to PyPI as `awedgerunner`. It is the lease and the

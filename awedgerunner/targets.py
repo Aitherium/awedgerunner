@@ -117,6 +117,22 @@ def _read_scalars(path: Path) -> Dict[str, str]:
     return out
 
 
+def _native_path(p: str) -> str:
+    """A Git Bash path (/c/x/y) handed raw to Python is not a file on Windows;
+    turn it into C:/x/y so the lane config is found however it was exported."""
+    m = re.match(r"^/([A-Za-z])/(.*)$", p or "")
+    if m and os.name == "nt":
+        return f"{m.group(1).upper()}:/{m.group(2)}"
+    return p or ""
+
+
+def _bundled_lane_config() -> str:
+    """Inside a source checkout the lane config sits at <tree>/config/ci_spot_lane.yaml
+    (three levels above this package). A standalone install has none and stays refused."""
+    cand = Path(__file__).resolve().parents[3] / "config" / "ci_spot_lane.yaml"
+    return str(cand) if cand.is_file() else ""
+
+
 class CiSpotTarget(AwrunTarget):
     """The ci-spot lane is OWNER-BILLED (one tenant, one daily cap). A lease
     paid by anyone else must not land there: that would be exactly the silent
@@ -127,7 +143,9 @@ class CiSpotTarget(AwrunTarget):
     def __init__(self, config_path: Optional[str] = None,
                  store_factory: Optional[Callable[[], Any]] = None) -> None:
         super().__init__(store_factory)
-        self.config_path = config_path or os.environ.get("AWEDGERUNNER_CI_SPOT_CONFIG", "")
+        self.config_path = _native_path(
+            config_path or os.environ.get("AWEDGERUNNER_CI_SPOT_CONFIG", "")
+        ) or _bundled_lane_config()
 
     def _lane(self) -> Dict[str, str]:
         if not self.config_path or not Path(self.config_path).is_file():

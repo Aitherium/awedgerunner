@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "awedgerunner"
-version = "0.1.0"
+version = "0.1.1"
 description = "Run agent and CI work on edge runners nobody has to rack, under a lease with a hard budget cap, a named payer and an expiry. Stdlib only; every runner target delegates."
 readme = "README.md"
 requires-python = ">=3.10"
