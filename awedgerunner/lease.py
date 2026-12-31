@@ -16,11 +16,20 @@ Owner rules carried as code:
 
 from __future__ import annotations
 
+import math
 import re
 import secrets
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Dict, List, Optional
+
+
+def _is_finite_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool) and math.isfinite(float(val))
+
+
+def _is_pos_int(val: Any) -> bool:
+    return isinstance(val, int) and not isinstance(val, bool) and val > 0
 
 
 class LeaseError(RuntimeError):
@@ -80,11 +89,16 @@ class Pool:
         if not self.owner or not self.funder:
             raise LeaseError("a pool needs an owner (who approves leases) and a funder "
                              "(who pays); neither has a default")
-        if not (self.budget_usd > 0 and self.per_lease_cap_usd > 0):
-            raise LeaseError("pool budget and per-lease cap must both be > 0")
+        if not (
+            _is_finite_number(self.budget_usd)
+            and _is_finite_number(self.per_lease_cap_usd)
+            and self.budget_usd > 0
+            and self.per_lease_cap_usd > 0
+        ):
+            raise LeaseError("pool budget and per-lease cap must both be finite numbers > 0")
         if self.per_lease_cap_usd > self.budget_usd:
             raise LeaseError("per-lease cap cannot exceed the pool budget")
-        if not (0 < int(self.max_ttl_s) <= MAX_TTL_S):
+        if not (_is_pos_int(self.max_ttl_s) and self.max_ttl_s <= MAX_TTL_S):
             raise LeaseError(f"pool max_ttl_s must be in (0, {MAX_TTL_S}]")
         return self
 
@@ -188,18 +202,20 @@ class Lease:
         """Reserve ``usd`` against the cap. Refuses -- never clamps -- when the
         charge would cross it. A refusal leaves the lease unchanged."""
         self.require_active(now)
-        if not isinstance(usd, (int, float)) or usd < 0:
-            raise LeaseError(f"charge must be a non-negative number, got {usd!r}")
+        if not _is_finite_number(usd) or usd < 0:
+            raise LeaseError(f"charge must be a finite non-negative number, got {usd!r}")
         if self.spent_usd + usd > self.cap_usd + 1e-9:
             raise BudgetExceeded(
                 f"{self.id}: charge ${usd:.4f} would cross the cap "
                 f"(spent ${self.spent_usd:.4f} of ${self.cap_usd:.4f}); refused, nothing ran")
-        self.spent_usd = round(self.spent_usd + usd, 6)
-        self._event("charge", now, usd=usd, why=why)
+        self.spent_usd = round(self.spent_usd + float(usd), 6)
+        self._event("charge", now, usd=float(usd), why=why)
 
     def refund(self, usd: float, now: float, *, why: str) -> None:
         """Give back a reservation whose work never started."""
-        usd = min(max(0.0, usd), self.spent_usd)
+        if not _is_finite_number(usd) or usd < 0:
+            raise LeaseError(f"refund must be a finite non-negative number, got {usd!r}")
+        usd = min(max(0.0, float(usd)), self.spent_usd)
         self.spent_usd = round(self.spent_usd - usd, 6)
         self._event("refund", now, usd=usd, why=why)
 
@@ -245,12 +261,12 @@ def open_lease(pool: Pool, open_leases: List[Lease], *, contributor: str,
         raise LeaseError(f"a pool-paid lease must name the pool's funder {pool.funder!r}")
     if credential_kind == "pooled_api_key" and payer_kind != "pool":
         raise LeaseError("a pooled API key is paid by the pool; payer_kind must be 'pool'")
-    if not (isinstance(cap_usd, (int, float)) and cap_usd > 0):
-        raise LeaseError("cap_usd must be > 0; there is no unlimited lease")
+    if not (_is_finite_number(cap_usd) and cap_usd > 0):
+        raise LeaseError("cap_usd must be a finite number > 0; there is no unlimited lease")
     if cap_usd > pool.per_lease_cap_usd:
         raise LeaseError(f"cap ${cap_usd} exceeds the pool's per-lease cap "
                          f"${pool.per_lease_cap_usd}")
-    if not (0 < int(ttl_s) <= min(pool.max_ttl_s, MAX_TTL_S)):
+    if not (_is_pos_int(ttl_s) and ttl_s <= min(pool.max_ttl_s, MAX_TTL_S)):
         raise LeaseError(f"ttl_s must be in (0, {min(pool.max_ttl_s, MAX_TTL_S)}]")
     if not targets:
         raise LeaseError("a lease names the targets it may run on")
