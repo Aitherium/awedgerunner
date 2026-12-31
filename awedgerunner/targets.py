@@ -178,7 +178,11 @@ class CiSpotTarget(AwrunTarget):
                     "another payer's lane)")
         if not job.spec.get("workflow"):
             return "a ci job needs spec.workflow"
-        if job.est_usd > float(lane["daily_cap_usd"]):
+        try:
+            daily_cap = float(lane["daily_cap_usd"])
+        except (TypeError, ValueError, KeyError):
+            return "ci-spot lane has an invalid daily_cap_usd"
+        if not (daily_cap > 0) or job.est_usd > daily_cap:
             return "the job's estimate exceeds the lane's whole daily cap"
         return None
 
@@ -223,10 +227,21 @@ class GpuDoorTarget(AwrunTarget):
             return why
         if not job.gpu or "class" not in job.gpu or "vram_mb" not in job.gpu:
             return "a gpu-door job needs gpu={'class': ..., 'vram_mb': ...}"
-        door = self._door()
-        ttl = min(int(job.gpu.get("ttl_s", 600)), lease.remaining_s(ctx.now))
+        raw_vram = job.gpu["vram_mb"]
+        raw_ttl = job.gpu.get("ttl_s", 600)
+        if isinstance(raw_vram, bool) or isinstance(raw_ttl, bool):
+            return "gpu.vram_mb and gpu.ttl_s must be positive integers"
         try:
-            grant = door.acquire(job.gpu["class"], int(job.gpu["vram_mb"]), ttl_s=max(1, ttl),
+            vram_mb = int(raw_vram)
+            req_ttl = int(raw_ttl)
+        except (TypeError, ValueError):
+            return "gpu.vram_mb and gpu.ttl_s must be positive integers"
+        if vram_mb <= 0 or req_ttl <= 0:
+            return "gpu.vram_mb and gpu.ttl_s must be positive integers"
+        door = self._door()
+        ttl = min(req_ttl, lease.remaining_s(ctx.now))
+        try:
+            grant = door.acquire(job.gpu["class"], vram_mb, ttl_s=max(1, ttl),
                                  job_ref=lease.id, consumer_id=f"awedgerunner:{lease.id}")
         except Exception as e:  # LeaseRefused / LeaseUnavailable / transport
             return f"GPU door did not grant ({type(e).__name__}: {e}); not running unleased"
@@ -279,12 +294,25 @@ def _roster_from_file() -> List[Dict[str, Any]]:
     import json
 
     data = json.loads(Path(raw).read_text(encoding="utf-8"))
-    return data if isinstance(data, list) else list(data.get("devices", []))
+    if isinstance(data, list):
+        return [d for d in data if isinstance(d, dict)]
+    if isinstance(data, dict) and isinstance(data.get("devices"), list):
+        return [d for d in data["devices"] if isinstance(d, dict)]
+    raise TargetRefused("mesh roster must be a JSON list or {'devices': [...]}")
 
 
 #: Capability keys a mesh device declares in its roster record.
 DEVICE_KEYS = ("peer", "arch", "ram_mb", "accel", "on_battery", "charging", "models",
                "labels", "owner_active")
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or isinstance(val, bool):
+        return default
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
 
 
 def device_fit(device: Dict[str, Any], needs: Dict[str, Any]) -> Optional[str]:
@@ -304,7 +332,7 @@ def device_fit(device: Dict[str, Any], needs: Dict[str, Any]) -> Optional[str]:
         return f"device lacks labels {missing}"
     if needs.get("arch") and needs["arch"] != device.get("arch"):
         return f"job needs arch {needs['arch']}, device is {device.get('arch')}"
-    if int(needs.get("min_ram_mb", 0)) > int(device.get("ram_mb", 0)):
+    if _safe_int(needs.get("min_ram_mb"), 0) > _safe_int(device.get("ram_mb"), 0):
         return f"job needs {needs['min_ram_mb']} MB RAM, device declares {device.get('ram_mb')}"
     if needs.get("accel") and needs["accel"] != device.get("accel"):
         return f"job needs accel {needs['accel']}, device has {device.get('accel')}"
@@ -410,23 +438,29 @@ def dispatch(store: Any, lease_id: str, target: Any, job: Job, now: float) -> Di
     """Run ``job`` under a lease on ``target``. Order is the whole contract:
     active -> target allowed -> target check -> charge -> submit (refund if the
     submit fails). Any refusal before the charge leaves the lease unchanged."""
-    lease = store.lease(lease_id)
-    lease.require_active(now)
-    if target.name not in lease.targets:
-        raise TargetRefused(f"lease {lease.id} does not allow target {target.name!r} "
-                            f"(allowed: {lease.targets})")
-    ctx = Ctx(now=now, store=store)
-    reason = target.check(job, lease, ctx)
-    if reason:
-        raise TargetRefused(f"{target.name}: {reason}")
-    lease.charge(job.est_usd, now, why=f"{target.name}:{job.kind}")
-    try:
-        out = target.submit(job, lease, ctx)
-    except Exception as e:
-        lease.refund(job.est_usd, now, why=f"submit failed: {type(e).__name__}")
+    import contextlib
+
+    lock_fn = getattr(store, "lease_lock", None)
+    guard = lock_fn(lease_id) if callable(lock_fn) else contextlib.nullcontext()
+    with guard:
+        lease = store.lease(lease_id)
+        lease.require_active(now)
+        if target.name not in lease.targets:
+            raise TargetRefused(f"lease {lease.id} does not allow target {target.name!r} "
+                                f"(allowed: {lease.targets})")
+        ctx = Ctx(now=now, store=store)
+        reason = target.check(job, lease, ctx)
+        if reason:
+            raise TargetRefused(f"{target.name}: {reason}")
+        lease.charge(job.est_usd, now, why=f"{target.name}:{job.kind}")
         store.put_lease(lease)
-        raise
-    lease._event("run", now, target=target.name, handle=out.get("handle"))
-    store.put_lease(lease)
-    return dict(out, lease=lease.id, charged_usd=job.est_usd,
-                remaining_usd=lease.remaining_usd())
+        try:
+            out = target.submit(job, lease, ctx)
+        except Exception as e:
+            lease.refund(job.est_usd, now, why=f"submit failed: {type(e).__name__}")
+            store.put_lease(lease)
+            raise
+        lease._event("run", now, target=target.name, handle=out.get("handle"))
+        store.put_lease(lease)
+        return dict(out, lease=lease.id, charged_usd=job.est_usd,
+                    remaining_usd=lease.remaining_usd())

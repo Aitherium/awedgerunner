@@ -13,12 +13,32 @@ reads as a valid one.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import tempfile
+import threading
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Iterator, List, Optional
 
 from .lease import Consent, Lease, LeaseError, Pool
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+
+_THREAD_LOCKS_GUARD = threading.Lock()
+_THREAD_LOCKS: Dict[str, threading.RLock] = {}
+
+
+def _thread_lock_for(key: str) -> threading.RLock:
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.RLock()
+            _THREAD_LOCKS[key] = lock
+        return lock
 
 
 def default_dir() -> Path:
@@ -28,9 +48,20 @@ def default_dir() -> Path:
 
 def _atomic_write(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".{os.getpid()}.tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True), encoding="utf-8")
-    os.replace(tmp, path)
+    text = json.dumps(data, indent=2, sort_keys=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _read(path: Path, default: Any) -> Any:
@@ -45,6 +76,24 @@ def _read(path: Path, default: Any) -> Any:
 class Store:
     def __init__(self, path: Optional[Path] = None) -> None:
         self.path = Path(path) if path else default_dir()
+
+    @contextlib.contextmanager
+    def lease_lock(self, lease_id: str) -> Iterator[None]:
+        """Serialize read-charge-write operations on one lease across threads & processes."""
+        target = self._lease_path(lease_id)
+        lock_file = target.with_suffix(".lock")
+        lock_file.parent.mkdir(parents=True, exist_ok=True)
+        tlock = _thread_lock_for(str(lock_file.resolve()))
+        with tlock:
+            if fcntl is None:
+                yield
+                return
+            with open(lock_file, "a+", encoding="utf-8") as fh:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
     # -- pools ---------------------------------------------------------------
 

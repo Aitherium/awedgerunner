@@ -319,3 +319,74 @@ def test_mesh_device_off_roster_and_no_roster(store, monkeypatch):
         dispatch(store, lease.id, t, Job(peer="stranger"), NOW)
     monkeypatch.delenv("AWEDGERUNNER_MESH_ROSTER", raising=False)
     assert MeshDeviceTarget().available()[0] is False
+
+
+def test_nan_inf_bool_cannot_bypass_lease_cap_or_pool(store):
+    with pytest.raises(LeaseError, match="finite"):
+        Pool(id="nanpool", owner="o", funder="f", budget_usd=float("nan"),
+             per_lease_cap_usd=1.0).validate()
+    with pytest.raises(LeaseError, match="finite"):
+        Pool(id="infpool", owner="o", funder="f", budget_usd=float("inf"),
+             per_lease_cap_usd=1.0).validate()
+    lease = _lease(store, cap_usd=1.0)
+    for bad in (float("nan"), float("inf"), True):
+        with pytest.raises(LeaseError, match="finite"):
+            lease.charge(bad, NOW, why="bypass-attempt")
+    assert lease.spent_usd == 0.0
+
+
+def test_concurrent_dispatch_cannot_overspend_lease_cap(store):
+    import threading
+    import time as _time
+
+    lease = _lease(store, cap_usd=1.0, targets=["awrun"])
+
+    class _SlowRuns(FakeRuns):
+        def submit(self, *a, **kw):
+            _time.sleep(0.02)
+            return super().submit(*a, **kw)
+
+    target = AwrunTarget(store_factory=_SlowRuns)
+    outcomes: list[str] = []
+    lock = threading.Lock()
+
+    def _worker() -> None:
+        try:
+            dispatch(store, lease.id, target, Job(est_usd=0.6), NOW)
+            with lock:
+                outcomes.append("ok")
+        except BudgetExceeded:
+            with lock:
+                outcomes.append("budget")
+
+    threads = [threading.Thread(target=_worker) for _ in range(4)]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+
+    assert outcomes.count("ok") == 1
+    assert outcomes.count("budget") == 3
+    assert store.lease(lease.id).spent_usd == pytest.approx(0.6)
+
+
+def test_device_fit_null_ram_and_image_guards(store):
+    from awedgerunner.image import CpuSwarmTarget, _byok_check, eta_seconds, validate_image_job
+    from awedgerunner.targets import device_fit
+
+    dev = dict(PIXEL, ram_mb=None)
+    assert device_fit(dev, {"min_ram_mb": 1024}) is not None
+    assert device_fit(dev, {"min_ram_mb": None}) is None
+
+    bad_job = Job(kind="image", spec={"graph": {"1": {}}, "prompts": ["ok", "   "]})
+    assert validate_image_job(bad_job) is not None
+
+    byok_lease = _lease(store, payer_kind="byo", payer_id="u", credential_kind="byo_key",
+                        credential_ref="workspace:", targets=["comfy-cloud"])
+    assert _byok_check(byok_lease, "Comfy Cloud") is not None
+
+    with pytest.raises(ValueError, match="> 0"):
+        CpuSwarmTarget(per_runner=0)
+
+    assert eta_seconds(10, {"bad": {"available": True, "images_per_min": float("nan"), "slots": 2}}) is None
+    assert eta_seconds(10, {"zero": {"available": True, "images_per_min": 5.0, "slots": 0}}) is None

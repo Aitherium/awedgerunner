@@ -109,8 +109,10 @@ def validate_image_job(job: Job) -> Optional[str]:
     if not isinstance(graph, dict) or not graph:
         return "an image job carries its ComfyUI graph (spec.graph, the API-format dict)"
     prompts = job.spec.get("prompts")
-    if not isinstance(prompts, list) or not prompts:
-        return "an image job carries a non-empty spec.prompts list (one model load, many prompts)"
+    if not isinstance(prompts, list) or not prompts or not all(
+        isinstance(p, str) and p.strip() for p in prompts
+    ):
+        return "an image job carries a non-empty spec.prompts list of non-empty strings (one model load, many prompts)"
     if len(prompts) > BATCH_MAX:
         return f"{len(prompts)} prompts exceeds BATCH_MAX={BATCH_MAX}; split the job"
     return None
@@ -184,7 +186,11 @@ def _byok_check(lease: Lease, what: str) -> Optional[str]:
     if not is_byok(lease):
         return (f"{what} runs only on the customer's own key, paid by them "
                 "(payer_kind=byo, credential_kind=byo_key); no platform key, no fallback")
-    if not lease.credential_ref.startswith("workspace:"):
+    ref = lease.credential_ref or ""
+    if not ref.startswith("workspace:"):
+        return f"the {what} key must be a workspace Lockbox ref ('workspace:<id>/<NAME>')"
+    ws_id, sep, secret_name = ref[len("workspace:"):].partition("/")
+    if not sep or not ws_id.strip() or not secret_name.strip():
         return f"the {what} key must be a workspace Lockbox ref ('workspace:<id>/<NAME>')"
     return None
 
@@ -308,6 +314,8 @@ class CpuSwarmTarget:
 
     def __init__(self, dispatch: Optional[Callable[..., Dict[str, Any]]] = None,
                  per_runner: int = 8, max_runners: int = 32) -> None:
+        if per_runner <= 0 or max_runners <= 0:
+            raise ValueError("per_runner and max_runners must both be > 0")
         self._dispatch = dispatch
         self.per_runner = per_runner
         self.max_runners = max_runners
@@ -361,10 +369,20 @@ def eta_seconds(queued_images: int, capacity: Dict[str, Dict[str, Any]]) -> Opti
         return 0.0
     rate = 0.0
     for row in capacity.values():
-        ipm = row.get("images_per_min")
-        if not row.get("available") or not isinstance(ipm, (int, float)) or ipm <= 0:
+        if not isinstance(row, dict) or not row.get("available"):
             continue
-        rate += float(ipm) * max(1, int(row.get("slots", 1)))
-    if rate <= 0:
+        ipm = row.get("images_per_min")
+        if (
+            isinstance(ipm, bool)
+            or not isinstance(ipm, (int, float))
+            or not math.isfinite(float(ipm))
+            or ipm <= 0
+        ):
+            continue
+        raw_slots = row.get("slots", 1)
+        if isinstance(raw_slots, bool) or not isinstance(raw_slots, int) or raw_slots <= 0:
+            continue
+        rate += float(ipm) * raw_slots
+    if rate <= 0 or not math.isfinite(rate):
         return None
     return float(math.ceil(queued_images / rate * 60.0))
